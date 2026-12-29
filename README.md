@@ -87,17 +87,18 @@ sequenceDiagram
     participant AG as GraphAgent (app/agent.py)
     participant TL as Tools (app/tools.py)
     participant ST as Store (app/store.py)
-    C->>M: tool graph.query(question)
+    C->>M: tool graph.query(question, user_id)
     M->>M: _bind_default builds store and model once
     M->>AG: ask(question)
     AG-->>M: Result with refusal, supported or unsupported
     M-->>C: status, answer, template, paths, passages
-    C->>M: tool graph.path(source, target)
+    C->>M: tool graph.path(source, target, user_id)
+    M->>M: check user_id and refuse clinical text
     M->>TL: find_entities for source and target
     M->>TL: shortest_path up to max_depth
     TL->>ST: list graph records
     M-->>C: list of hops, empty when no path
-    C->>M: tool passages.search(query)
+    C->>M: tool passages.search(query, user_id)
     M->>TL: search_passages(query)
     M-->>C: ranked passages
 ```
@@ -132,9 +133,9 @@ MCP client -> mcp_server -> same tools (graph_query, graph_path, passages_search
 | GET | `/health/live` | none | Liveness |
 | GET | `/health/ready` | none | Readiness, model provider and store in use |
 | POST | `/v1/questions` | any known user | Ask a research question; returns `supported`, `unsupported` or `refused` with paths and passages |
-| GET | `/v1/paths` | any known user | Shortest graph path between two named entities (up to 3 hops) |
-| GET | `/v1/entities` | any known user | Find graph nodes named in a text |
-| GET | `/v1/passages` | any known user | Supporting papers that match a query |
+| GET | `/v1/paths` | any known user | Shortest graph path between two named entities (up to 3 hops); dosing or clinical text is refused (422) |
+| GET | `/v1/entities` | any known user | Find graph nodes named in a text; dosing or clinical text is refused (422) |
+| GET | `/v1/passages` | any known user | Supporting papers that match a query; dosing or clinical text is refused (422) |
 | POST | `/v1/papers` | data curators | Add a paper to the passage index (201); papers with dosing content are rejected |
 | GET | `/v1/query-log` | medical reviewers, curators | Every query and its result |
 
@@ -142,9 +143,12 @@ Swagger UI: `/docs`. OpenAPI: `/openapi.json`. Errors use `{"code", "message"}`.
 
 ## MCP tools
 
-- `graph.query(question)`: template-routed query; returns a path or a refusal.
-- `graph.path(source, target)`: shortest graph path between two entities.
-- `passages.search(query)`: ranked supporting passages.
+Every MCP tool takes `user_id`, which must name a known user (the same rule as `X-User-Id` on the REST API).
+Tools that take text refuse dosing or clinical text with an error.
+
+- `graph.query(question, user_id)`: template-routed query; returns a path or a refusal.
+- `graph.path(source, target, user_id)`: shortest graph path between two entities.
+- `passages.search(query, user_id)`: ranked supporting passages.
 
 ## Run with Docker Compose
 
@@ -162,7 +166,7 @@ Ports: API `19023`, Postgres (pgvector) `25023`. The demo database password is l
 python -m pytest -q tests/unit --cov=app --cov-report=term
 ```
 
-Measured in this pass: **37 passed**, line coverage **95%** of `app/` (358 statements, 18 missed). The Bedrock
+Measured in this pass: **46 passed**, line coverage **95%** of `app/` (373 statements, 17 missed). The Bedrock
 branch is excluded from the coverage target by a `pragma`; the PostgresStore branch is exercised only by the
 compose check.
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app import mcp_server
 from app import tools as graph_tools
-from app.agent import GraphAgent
+from app.agent import REFUSAL_TEXT, GraphAgent
 from app.config import Settings, get_settings
 from app.llm import RouterModel, build_model
 from app.seed import seed
@@ -103,6 +103,12 @@ def current_user(request: Request) -> dict[str, Any]:
     return user
 
 
+def refuse_clinical(*texts: str) -> None:
+    """Dosing and clinical text is refused on every route that takes text, as in the agent."""
+    if any(graph_tools.is_clinical(text) for text in texts):
+        raise ApiError(422, "refused", REFUSAL_TEXT)
+
+
 def require_role(user: dict[str, Any], roles: set[str]) -> None:
     if user["role"] not in roles:
         raise ApiError(403, "forbidden", f"role {user['role']} cannot perform this action")
@@ -149,6 +155,7 @@ def ask(body: QuestionIn, user: dict[str, Any] = Depends(current_user)) -> Answe
          responses={401: {"model": ErrorOut}})
 def path(source: str = Query(min_length=2, max_length=80), target: str = Query(min_length=2, max_length=80),
          user: dict[str, Any] = Depends(current_user)) -> list[HopOut]:
+    refuse_clinical(source, target)
     entities = graph_tools.find_entities(get_store(), source) + graph_tools.find_entities(get_store(), target)
     if len(entities) < 2:
         return []
@@ -158,6 +165,7 @@ def path(source: str = Query(min_length=2, max_length=80), target: str = Query(m
 @app.get("/v1/entities", response_model=list[NodeOut], tags=["graph"],
          summary="Find graph nodes named in a text", responses={401: {"model": ErrorOut}})
 def entities(q: str = Query(min_length=2, max_length=200), user: dict[str, Any] = Depends(current_user)) -> list[NodeOut]:
+    refuse_clinical(q)
     return [NodeOut(id=n["id"], kind=n["kind"], name=n["name"], aliases=n.get("aliases", []))
             for n in graph_tools.find_entities(get_store(), q)]
 
@@ -165,6 +173,7 @@ def entities(q: str = Query(min_length=2, max_length=200), user: dict[str, Any] 
 @app.get("/v1/passages", response_model=list[PassageOut], tags=["passages"],
          summary="Supporting papers that match the query", responses={401: {"model": ErrorOut}})
 def passages(q: str = Query(min_length=2, max_length=200), user: dict[str, Any] = Depends(current_user)) -> list[PassageOut]:
+    refuse_clinical(q)
     return [PassageOut(**p) for p in graph_tools.search_passages(get_store(), q, [])]
 
 
