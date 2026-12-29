@@ -23,9 +23,8 @@ app = FastAPI(
     title="Drug Interaction Graph Assistant (ch23)",
     version="0.1.0",
     description="Answers research questions with a graph path and supporting passages. Questions with no graph "
-                "path are marked unsupported; dosing and clinical questions are refused. Synthetic data only. "
-                "PRD: PRD-CH23-DRUG-INTERACTION-GRAPH-ASSISTANT.",
-)
+                "path are marked unsupported; dosing and clinical questions are refused. Synthetic data only."
+               )
 
 
 class QuestionIn(BaseModel):

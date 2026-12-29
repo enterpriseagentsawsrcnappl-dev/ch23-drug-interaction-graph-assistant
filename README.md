@@ -5,11 +5,106 @@ walking a small knowledge graph, and it shows the graph path behind each claim, 
 Clinical and dosing questions are refused. A claim with no graph path is marked unsupported rather than guessed.
 Every question is logged, including refusals. All data is synthetic.
 
-PRD: [PRD-CH23-DRUG-INTERACTION-GRAPH-ASSISTANT](../../../PRDs/PRD-CH23-DRUG-INTERACTION-GRAPH-ASSISTANT.md)
+## Architecture and flow diagrams
+
+### Architecture
+
+Full description: [docs/architecture.md](docs/architecture.md)
+
+```mermaid
+flowchart LR
+    R["Researcher"] --> API["FastAPI app (app/main.py)"]
+    MC["MCP client"] --> MCP["MCP server (app/mcp_server.py)"]
+    API --> AG["GraphAgent (app/agent.py)"]
+    MCP --> AG
+    MCP --> TL["Tools (app/tools.py)"]
+    AG --> TL
+    AG --> RM["RouterModel (app/llm.py)"]
+    RM -.-> BR["BedrockModel, optional Amazon Bedrock Converse"]
+    TL --> ST["Store (app/store.py)"]
+    ST --> PG[("PostgresStore records table, local stand-in for Neptune Analytics graph")]
+    ST -.-> MS["MemoryStore, used by tests"]
+```
+
+### Request flow
+
+Full description: [docs/request-flow.md](docs/request-flow.md)
+
+```mermaid
+sequenceDiagram
+    participant R as Researcher
+    participant API as FastAPI (app/main.py)
+    participant AG as GraphAgent (app/agent.py)
+    participant RM as RouterModel (app/llm.py)
+    participant TL as Tools (app/tools.py)
+    participant ST as Store (app/store.py)
+    R->>API: POST /v1/questions with X-User-Id
+    API->>API: current_user checks the header and user record
+    API->>AG: ask(question)
+    AG->>TL: is_clinical(question)
+    alt clinical or dosing question
+        AG->>TL: log_query(refused)
+        AG-->>API: Result status refused
+    else research question
+        AG->>RM: route(question) returns one template
+        AG->>TL: find_entities(question)
+        TL->>ST: list graph node records
+        AG->>TL: run_template(entities, max_depth)
+        TL->>ST: list graph edge records
+        AG->>TL: search_passages(question, entity names)
+        AG->>TL: log_query(supported or unsupported)
+        AG-->>API: Result with paths and passages
+    end
+    API-->>R: AnswerOut JSON with status, answer, paths, passages, trace
+```
+
+### Agentic flow
+
+Full description: [docs/agentic-flow.md](docs/agentic-flow.md)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Received
+    Received --> Refused: clinical or dosing question
+    Received --> Routed: model route picks one template
+    Routed --> Searched: find entities, run template, search passages
+    Searched --> Supported: graph path found
+    Searched --> Unsupported: no graph path
+    Refused --> Logged: log_query refused
+    Supported --> Logged: log_query supported
+    Unsupported --> Logged: log_query unsupported
+    Logged --> [*]
+```
+
+### MCP and agent invocations
+
+Full description: [docs/mcp-agent-invocations.md](docs/mcp-agent-invocations.md)
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant M as MCP server (app/mcp_server.py)
+    participant AG as GraphAgent (app/agent.py)
+    participant TL as Tools (app/tools.py)
+    participant ST as Store (app/store.py)
+    C->>M: tool graph.query(question)
+    M->>M: _bind_default builds store and model once
+    M->>AG: ask(question)
+    AG-->>M: Result with refusal, supported or unsupported
+    M-->>C: status, answer, template, paths, passages
+    C->>M: tool graph.path(source, target)
+    M->>TL: find_entities for source and target
+    M->>TL: shortest_path up to max_depth
+    TL->>ST: list graph records
+    M-->>C: list of hops, empty when no path
+    C->>M: tool passages.search(query)
+    M->>TL: search_passages(query)
+    M-->>C: ranked passages
+```
 
 ## Architecture
 
-- `app/agent.py`: `GraphAgent`, one plain loop per question (no LangGraph: the PRD has no approval gate or branching
+- `app/agent.py`: `GraphAgent`, one plain loop per question (no LangGraph: the flow has no approval gate or branching
   workflow). Steps: refuse dosing or clinical questions, route to one template, run it on the graph, search
   passages, then answer with the graph path, or mark it unsupported when no path exists.
 - `app/tools.py`: entity lookup, fixed template queries (`run_template`), shortest path (up to 3 hops),
@@ -77,7 +172,7 @@ template library is the only query path; entity aliases, template behaviour, pat
 ranking; log masking of email addresses; the API (401, 403, path, entities, passages, curator-only paper
 upload, reviewer-only query log, OpenAPI); and the MCP tool list and calls.
 
-Acceptance criteria covered offline (on the in-repo synthetic set, not the PRD's own data):
+Acceptance criteria covered offline (on the in-repo synthetic set only):
 - `test_fifty_test_questions_get_a_correct_graph_path_for_at_least_80_percent`
 - `test_query_latency_p95_is_under_five_seconds` (in-process, on synthetic data)
 - `test_every_claim_has_a_graph_path_or_is_unsupported`
@@ -86,10 +181,10 @@ Acceptance criteria covered offline (on the in-repo synthetic set, not the PRD's
 ## Not exercised
 
 - No test calls AWS. `BedrockModel` runs only with `DRUG_MODEL_PROVIDER=bedrock` and AWS credentials.
-- The PRD's AWS services are not called. Amazon Neptune Analytics is stood in for by the graph in PostgreSQL
+- The AWS services of the target design are not called. Amazon Neptune Analytics is stood in for by the graph in PostgreSQL
   records. Amazon S3 (paper sources), Amazon Bedrock Knowledge Bases, Amazon CloudWatch and AWS Lambda are not used.
 - Not measured against AWS: query p95 on a deployed stack (the latency test is in-process only), and the 50-question
-  correctness result on the PRD's own question set.
+  correctness result on an external question set.
 - Load and scale behaviour, AWS deployment (infrastructure as code) and dashboards are not part of this project.
 
 ## Docker check (recorded)
